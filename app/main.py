@@ -7,6 +7,7 @@ from sqlalchemy import text
 from app.consumer import consume_forever
 from app.db import engine
 
+from app.api import router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -18,6 +19,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="river-service", lifespan=lifespan)
+app.include_router(router)
 
 
 @app.get("/health/live")
