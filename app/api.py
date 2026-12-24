@@ -1,10 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import ADMIN_API_KEY
 from app.db import engine
 from app.models import Section, SectionStatus
-from app.schemas import SectionOut, Status, StatusOut
+from app.schemas import SectionIn, SectionOut, Status, StatusOut
 
 router = APIRouter(prefix="/api", tags=["sections"])
 
@@ -71,3 +72,56 @@ def get_section_status(section_id: int, session: Session = Depends(get_session))
     if status is None:
         raise HTTPException(status_code=404, detail="No status computed for this section yet")
     return status
+
+
+def require_admin(x_api_key: str | None = Header(None)):
+    if x_api_key != ADMIN_API_KEY:
+        raise HTTPException(status_code=401, detail="Missing or invalid API key")
+
+
+def _check_thresholds(data: SectionIn) -> None:
+    if not (data.min_runnable_cm < data.high_cm < data.dangerous_cm):
+        raise HTTPException(
+            status_code=422,
+            detail="Thresholds must satisfy min_runnable_cm < high_cm < dangerous_cm",
+        )
+
+
+@router.post(
+    "/admin/sections",
+    response_model=SectionOut,
+    status_code=201,
+    tags=["admin"],
+    summary="Create a section (API key required)",
+    responses={401: {"description": "Missing or invalid API key"}},
+    dependencies=[Depends(require_admin)],
+)
+def create_section(data: SectionIn, session: Session = Depends(get_session)):
+    _check_thresholds(data)
+    section = Section(**data.model_dump())
+    session.add(section)
+    session.commit()
+    session.refresh(section)
+    return _to_out(section, None)
+
+
+@router.put(
+    "/admin/sections/{section_id}",
+    response_model=SectionOut,
+    tags=["admin"],
+    summary="Update a section and its thresholds (API key required)",
+    responses={
+        401: {"description": "Missing or invalid API key"},
+        404: {"description": "Section not found"},
+    },
+    dependencies=[Depends(require_admin)],
+)
+def update_section(section_id: int, data: SectionIn, session: Session = Depends(get_session)):
+    _check_thresholds(data)
+    section = session.get(Section, section_id)
+    if section is None:
+        raise HTTPException(status_code=404, detail=f"Section {section_id} not found")
+    for field, value in data.model_dump().items():
+        setattr(section, field, value)
+    session.commit()
+    return _to_out(section, session.get(SectionStatus, section_id))
